@@ -1,41 +1,71 @@
-name: Build Android APK
+name: Build NES Emulator APK
 
 on:
   push:
-    branches: [ "main", "master" ]
-  pull_request:
-    branches: [ "main", "master" ]
+    branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-    - name: Set up JDK 17
-      uses: actions/setup-java@v4
-      with:
-        distribution: 'temurin'
-        java-version: '17'
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, xml, sqlite, curl, zip
+          tools: composer
 
-    - name: Setup Gradle
-      uses: gradle/actions/setup-gradle@v3
-      with:
-        gradle-version: '8.2'
+      - name: Setup Java JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
-    - name: Generate Gradle Wrapper Automatically
-      run: gradle wrapper --gradle-version 8.2
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-    - name: Grant execute permission for gradlew
-      run: chmod +x gradlew
+      - name: Install Composer dependencies
+        run: composer install --no-dev --optimize-autoloader --no-interaction
 
-    - name: Build Debug APK with Gradle
-      run: ./gradlew assembleDebug
+      - name: Prepare Laravel environment
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          # Pastikan NATIVEPHP_APP_ID diatur
+          echo "NATIVEPHP_APP_ID=com.example.nesplayer" >> .env
+          echo "NATIVEPHP_APP_VERSION=DEBUG" >> .env
+          echo "NATIVEPHP_APP_VERSION_CODE=1" >> .env
 
-    - name: Upload APK artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: app-debug
-        path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Install NativePHP Android platform
+        run: php artisan native:install android --force --no-tty
+
+      - name: Register Emulator Plugin
+        run: php artisan native:plugin:register kevinbatdorf/nativephp-retro-emulator
+
+      - name: Build Release APK
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ github.workspace }}/release-key.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          # Decode keystore (jika menggunakan release signing)
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release-key.jks
+          fi
+          php artisan native:package android \
+            --build-type=release \
+            --output=./artifacts \
+            --no-tty
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nes-emulator-apk
+          path: ./artifacts/*.apk
+          if-no-files-found: error
